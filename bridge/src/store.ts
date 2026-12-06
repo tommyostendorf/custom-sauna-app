@@ -77,6 +77,8 @@ interface Data {
   /** Learned heat-up rates in °F per minute (most recent last). */
   heatRate: { samples: number[] };
   push: PushState;
+  /** The last sauna IP we successfully connected to (survives restarts; helps auto-find). */
+  lastSaunaHost: string | null;
 }
 
 /** Fallback heat-up rate (°F/min) before the sauna has learned its own. */
@@ -99,6 +101,7 @@ const DEFAULTS: Data = {
   spotify: { refreshToken: null, clientId: null },
   heatRate: { samples: [] },
   push: { vapidPublic: null, vapidPrivate: null, subscriptions: [] },
+  lastSaunaHost: null,
 };
 
 let data: Data = DEFAULTS;
@@ -300,5 +303,16 @@ export function removeSubscription(endpoint: string): void {
   data.push.subscriptions = data.push.subscriptions.filter(
     (s) => (s as { endpoint?: string })?.endpoint !== endpoint,
   );
+  save();
+}
+
+// --- Sauna address memory ---
+/** The last sauna IP that worked, or null if we've never connected. */
+export const getLastSaunaHost = (): string | null => data.lastSaunaHost ?? null;
+
+/** Remember the sauna IP that just worked (only writes to disk when it actually changes). */
+export function setLastSaunaHost(host: string): void {
+  if (data.lastSaunaHost === host) return;
+  data.lastSaunaHost = host;
   save();
 }

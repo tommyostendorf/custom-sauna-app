@@ -25,6 +25,7 @@ import {
   getService, markCleaned, markServiced,
   setSpotify, clearSpotify,
   getHeatRate, addHeatSample,
+  getLastSaunaHost, setLastSaunaHost,
 } from './store';
 
 // --- Config ---
@@ -60,17 +61,20 @@ const device = new ClearlightDevice({
   log: (msg, ...args) => console.log('[sauna] ' + msg, ...args),
 });
 
-function connectWithRetry() {
-  device.connect().catch((err) => {
-    // The device schedules its own reconnect on disconnect; this only covers the
-    // very first attempt failing (e.g. sauna powered off at startup).
-    console.warn('[sauna] initial connect failed, retrying in 10s:', err.message);
-    setTimeout(connectWithRetry, 10000);
-  });
-}
-connectWithRetry();
+// First connection attempt. If it fails, the device's own disconnect handling
+// already schedules a retry every 10s (and triggers the auto-find below), so we
+// just log here. (An earlier version ALSO retried from here, which started a
+// second, duplicate reconnect loop.)
+device.connect().catch((err) => {
+  console.warn('[sauna] initial connect failed (will keep retrying):', err.message);
+});
 
-device.on('authenticated', () => console.log('[sauna] connected and authenticated'));
+device.on('authenticated', () => {
+  console.log(`[sauna] connected and authenticated at ${device.currentHost}`);
+  // Remember this address so a restart can find the sauna quickly even if
+  // SAUNA_HOST in .env has gone stale.
+  setLastSaunaHost(device.currentHost);
+});
 device.on('disconnected', () => console.log('[sauna] disconnected'));
 device.on('error', (e: Error) => console.warn('[sauna] error:', e.message));
 
@@ -78,14 +82,31 @@ device.on('error', (e: Error) => console.warn('[sauna] error:', e.message));
 // for its control port and update the host (handles DHCP moving the sauna's IP).
 let failureCount = 0;
 let scanning = false;
+// When a scan finds nothing (e.g. sauna powered off), wait a bit before scanning
+// again so we don't keep sweeping the network every 10 seconds.
+const SCAN_COOLDOWN_MS = 60_000;
+let lastEmptyScanAt = 0;
+// Shown in /api/health to make debugging easier.
+let lastScan: { at: string; found: string | null } | null = null;
+
 async function rescanForSauna() {
   if (scanning) return;
+  if (Date.now() - lastEmptyScanAt < SCAN_COOLDOWN_MS) return;
   scanning = true;
+  console.log('[sauna] not reachable — scanning the network for it…');
   try {
-    const ip = await findSaunaIp();
-    if (ip && ip !== device.currentHost) {
-      console.log(`[sauna] relocated: ${device.currentHost} -> ${ip}`);
+    // Most likely spots first: last address that worked, where we're pointed now,
+    // and what .env says.
+    const ip = await findSaunaIp([getLastSaunaHost(), device.currentHost, SAUNA_HOST]);
+    lastScan = { at: new Date().toISOString(), found: ip };
+    if (!ip) {
+      lastEmptyScanAt = Date.now();
+      console.log('[sauna] scan found nothing (is the sauna powered on?) — will try again later');
+    } else if (ip !== device.currentHost) {
+      console.log(`[sauna] relocated: ${device.currentHost} -> ${ip} (takes effect on next reconnect)`);
       device.setHost(ip);
+    } else {
+      console.log(`[sauna] scan found it at the same address (${ip}) — it may just be slow to answer`);
     }
   } catch (e) {
     console.warn('[sauna] rescan failed:', (e as Error).message);
@@ -194,7 +215,17 @@ app.use(cors({ origin: ALLOWED_ORIGINS === '*' ? true : ALLOWED_ORIGINS.split(',
 
 // Health check is public (no auth) so monitoring can hit it freely.
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, sauna: { host: SAUNA_HOST, connected: device.isConnected } });
+  res.json({
+    ok: true,
+    sauna: {
+      host: device.currentHost, // the address the bridge is ACTUALLY using right now
+      configuredHost: SAUNA_HOST, // what .env says (may be stale if the sauna moved)
+      lastKnownGoodHost: getLastSaunaHost(),
+      connected: device.isConnected,
+      scanning,
+      lastScan,
+    },
+  });
 });
 
 // Auth middleware for everything below (only if a token is configured).
