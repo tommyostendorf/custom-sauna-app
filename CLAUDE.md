@@ -32,9 +32,16 @@ The native experiment is archived on branch `feature/capacitor-mobile` (do not m
 See project memory `insaunity-mobile-pivot.md`. Don't re-attempt native without a new reason.
 
 ## How the sauna is reached
-- Connect by **direct IP** (currently `192.168.86.216` — **source of truth is
-  `bridge/.env` `SAUNA_HOST`**; it drifts on reboots, was `.48` originally), NOT broadcast
+- Connect by **direct IP** (last seen `192.168.86.220` on 2026-12-06 — **starting point is
+  `bridge/.env` `SAUNA_HOST`**; it drifts on reboots: `.48` → `.216` → `.220`), NOT broadcast
   discovery — Google WiFi mesh drops the discovery broadcast and the sauna's responder is flaky.
+- **Auto-find (`bridge/src/findSauna.ts`):** if the sauna stops answering, the bridge sweeps the
+  network for TCP 12416 — likely addresses first (last-good IP, saved in `bridge/data/store.json`,
+  then nearby addresses), then the rest in small batches with a 5s wait. The sauna answers
+  **slowly through the extender**: a fast/wide sweep (old 1.2s timeout) misses it. Check
+  `/api/health` → `sauna.host` (in use) vs `configuredHost` (.env) and `lastScan`.
+- The manufacturer's phone app working only proves the sauna has *internet* (it's cloud-relayed),
+  not that it's reachable on the LAN.
 - The sauna is **2.4GHz-only** and joins via a Linksys extender ("barlow_ext") that bridges
   it onto the Google network. Keep that extender powered/online — it's the linchpin.
 - A DHCP reservation was attempted but hasn't held; the bridge can also auto-find the sauna.
