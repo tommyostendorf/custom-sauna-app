@@ -5,12 +5,11 @@ interface Props {
   connected: boolean;
   bridgeReachable: boolean;
   etaMinutes: number | null;
-  remainingMinutes: number | null;
 }
 
 const BASELINE_F = 70; // assume ~room temp as the start of the heat-up range
 
-export function StatusGauge({ state, connected, bridgeReachable, etaMinutes, remainingMinutes }: Props) {
+export function StatusGauge({ state, connected, bridgeReachable, etaMinutes }: Props) {
   const cur = state?.currentTemp.f ?? 0;
   const target = state?.targetTemp.f ?? 0;
   const power = state?.power ?? false;
@@ -74,9 +73,6 @@ export function StatusGauge({ state, connected, bridgeReachable, etaMinutes, rem
         >
           {caption}
         </div>
-        {power && remainingMinutes !== null && (
-          <div className="mt-1 text-xs text-muted">{remainingMinutes} min left in session</div>
-        )}
       </div>
     </div>
   );

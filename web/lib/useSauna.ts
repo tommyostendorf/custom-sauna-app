@@ -18,9 +18,7 @@ export interface SaunaView {
   bridgeReachable: boolean;
   /** Estimated minutes until target temp is reached, or null if not heating/unknown. */
   readyEtaMinutes: number | null;
-  /** Minutes elapsed since power turned on (local estimate). */
-  elapsedMinutes: number | null;
-  /** Minutes remaining on the session timer (local estimate). */
+  /** Minutes left on the session timer, straight from the sauna (null when off). */
   remainingMinutes: number | null;
   refresh: () => Promise<void>;
   /** Run a control action, show a busy state, then refresh. */
@@ -38,8 +36,6 @@ export function useSauna(): SaunaView {
   const [bridgeReachable, setBridgeReachable] = useState(false);
 
   const samples = useRef<TempSample[]>([]);
-  const session = useRef<{ startMs: number; timerMin: number } | null>(null);
-  const prevPower = useRef<boolean | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -54,19 +50,6 @@ export function useSauna(): SaunaView {
         const now = Date.now();
         samples.current.push({ t: now, f: st.currentTemp.f });
         if (samples.current.length > MAX_SAMPLES) samples.current.shift();
-
-        // Track session start locally for the countdown
-        if (prevPower.current === false && st.power) {
-          session.current = { startMs: now, timerMin: st.timerMinutes };
-        }
-        if (!st.power) session.current = null;
-        if (prevPower.current === null && st.power) {
-          // App opened mid-session: approximate start as now
-          session.current = { startMs: now, timerMin: st.timerMinutes };
-        }
-        prevPower.current = st.power;
-      } else {
-        prevPower.current = null;
       }
     } catch (e) {
       setError((e as Error).message);
@@ -112,12 +95,10 @@ export function useSauna(): SaunaView {
     }
   }
 
-  let elapsedMinutes: number | null = null;
-  let remainingMinutes: number | null = null;
-  if (st?.power && session.current) {
-    elapsedMinutes = Math.floor((Date.now() - session.current.startMs) / 60000);
-    remainingMinutes = Math.max(0, session.current.timerMin - elapsedMinutes);
-  }
+  // While running, the sauna counts its own timer down (verified 2026-12-06: the
+  // reported timer dropped 90 -> 89 -> 88 ... one per minute). So the reported
+  // value IS the time left — no local math needed, and it survives app reloads.
+  const remainingMinutes = st?.power ? st.timerMinutes : null;
 
   return {
     status,
@@ -126,7 +107,6 @@ export function useSauna(): SaunaView {
     busy,
     bridgeReachable,
     readyEtaMinutes,
-    elapsedMinutes,
     remainingMinutes,
     refresh,
     run,

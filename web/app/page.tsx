@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { useSauna } from "@/lib/useSauna";
 import { Plunge, Session, ServiceState, Settings, Visit } from "@/lib/types";
 import { StatusGauge } from "@/components/StatusGauge";
+import { SessionCountdown } from "@/components/SessionCountdown";
 import { PowerButton } from "@/components/PowerButton";
 import { Controls } from "@/components/Controls";
 import { CheckInCard } from "@/components/CheckInCard";
@@ -116,8 +117,10 @@ export default function Home() {
         connected={connected}
         bridgeReachable={sauna.bridgeReachable}
         etaMinutes={sauna.readyEtaMinutes}
-        remainingMinutes={sauna.remainingMinutes}
       />
+
+      {/* Time left in the session — only shows while the sauna is on */}
+      <SessionCountdown remainingMinutes={sauna.remainingMinutes} />
 
       {/* Persistent power button — always visible, above the tabs */}
       <div className="mt-4">
