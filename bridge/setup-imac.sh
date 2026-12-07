@@ -3,8 +3,9 @@
 # One-shot setup for running Insaunity on an always-on Mac.
 # NO admin / password: installs Node in user space, downloads the code (no git/
 # Homebrew), builds the app + bridge, and runs it as a per-user launchd service
-# (auto-start on boot, restart on crash) that serves the app locally on this WiFi.
-# Tailscale (optional) is published too if installed, for remote access.
+# (auto-start on boot, restart on crash), then publishes it on your Tailscale
+# network — that's how your phone reaches it. (The bridge only listens on this Mac
+# itself by default, so devices on the WiFi can NOT open it directly.)
 # Safe to re-run (preserves your .env and saved data).
 #
 # Run it with:
@@ -16,6 +17,16 @@ DIR="$HOME/Projects/custom-sauna-app"
 PORT=8787
 BRANCH="${INSAUNITY_BRANCH:-main}"
 echo "=== Insaunity sauna bridge — Mac setup (no admin required) ==="
+
+# --- Safety guard: never wipe a developer's working copy ---
+# This script DELETES and replaces $DIR. On the iMac that folder is a plain download
+# (no .git). If it's a git checkout, this is a development machine — stop.
+if [ -d "$DIR/.git" ]; then
+  echo "!! $DIR is a git working copy (a development machine, not the iMac install)."
+  echo "!! This installer would delete and replace it, so it's stopping here."
+  echo "!! To develop, run the bridge with:  cd $DIR/bridge && npm run dev"
+  exit 1
+fi
 
 # --- Node: use any existing install, else download official prebuilt binary ---
 # (user-space, no admin, no git, no Xcode tools — the bridge has no native deps)
@@ -87,19 +98,87 @@ launchctl load "$PLIST"
 echo ">> Bridge service installed and started (auto-starts on boot)."
 sleep 3
 
-# --- Tailscale publish ---
+# --- Tailscale publish (this is how your phone reaches the app) ---
 TS="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 [ -x "$TS" ] || TS="$(command -v tailscale || true)"
+
+# Run a command but give up after N seconds (macOS has no `timeout` command).
+# The Tailscale CLI has been seen to hang occasionally.
+with_timeout() { local secs="$1"; shift; perl -e 'alarm shift; exec @ARGV' "$secs" "$@"; }
+
+# Ask Tailscale for this Mac's https://<name>.<tailnet>.ts.net address (empty if unknown).
+tailscale_url() {
+  with_timeout 15 "$TS" status --json 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+      try { const n = JSON.parse(s).Self.DNSName.replace(/\.$/, ""); if (n) console.log("https://" + n); } catch {}
+    });' || true
+}
+
+TS_URL=""
+TS_PROBLEM=""
 if [ -n "${TS:-}" ] && [ -x "$TS" ]; then
-  "$TS" serve --bg "$PORT" || true
-  echo ""; echo ">> Also published over Tailscale (for remote access):"; "$TS" serve status || true
+  echo ">> Publishing the app on your Tailscale network…"
+  if SERVE_OUT="$("$TS" serve --bg "$PORT" 2>&1)"; then
+    TS_URL="$(tailscale_url)"
+  else
+    echo "$SERVE_OUT"
+    if echo "$SERVE_OUT" | grep -qi "not enabled"; then
+      ENABLE_LINK="$(echo "$SERVE_OUT" | grep -Eo 'https://login\.tailscale\.com[^[:space:]]*' | head -1 || true)"
+      TS_PROBLEM="Tailscale's \"Serve\" feature is switched off for your account.
+   1. Turn it on: ${ENABLE_LINK:-open the Tailscale admin console → DNS → enable HTTPS Certificates}
+   2. Then run:   \"$TS\" serve --bg $PORT"
+    else
+      TS_PROBLEM="Tailscale couldn't publish the app (message above). Make sure Tailscale is
+   running and signed in on this Mac, then run:   \"$TS\" serve --bg $PORT"
+    fi
+  fi
 else
-  echo ">> (Tailscale not installed — that's fine; it's only needed for remote access.)"
+  TS_PROBLEM="Tailscale isn't installed on this Mac. Your phone reaches the app through
+   Tailscale, so install it (tailscale.com/download), sign in, then re-run this installer."
 fi
 
-echo ""; echo "=== Done! ==="
-curl -s "http://localhost:$PORT/api/health" >/dev/null && echo "Bridge is running."
+# --- Final check: is the bridge up, and is it talking to the sauna? ---
+# Give the service a few seconds to start, then ask its health endpoint.
+HEALTH=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  HEALTH="$(curl -s -m 3 "http://localhost:$PORT/api/health" || true)"
+  [ -n "$HEALTH" ] && break
+  sleep 2
+done
+
+# Which network interface is the bridge bound to? (localhost unless .env says otherwise)
+BIND_HOST="$(grep -E '^BIND_HOST=' .env 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]' || true)"
+BIND_HOST="${BIND_HOST:-127.0.0.1}"
+
 echo ""
-echo "Open Insaunity on a phone on this same WiFi at:"
-echo "    http://$(hostname -s 2>/dev/null || hostname).local:$PORT"
-echo "(or http://localhost:$PORT on this computer). Then Add to Home Screen."
+echo "=== Done! ==="
+if [ -z "$HEALTH" ]; then
+  echo "Bridge:  NOT responding. Check the log:  tail -50 $DIR/bridge/bridge.log"
+elif echo "$HEALTH" | grep -q '"connected":true'; then
+  echo "Bridge:  running ✓"
+  echo "Sauna:   connected ✓"
+else
+  echo "Bridge:  running ✓"
+  echo "Sauna:   not connected yet — the bridge keeps searching the network for it (usually"
+  echo "         under a minute). Check again with:  curl -s localhost:$PORT/api/health"
+  echo "         If it never connects, make sure the sauna has power and its WiFi extender is on."
+fi
+
+echo ""
+if [ -n "$TS_URL" ]; then
+  echo "Open the app on your phone (Tailscale must be switched ON on the phone):"
+  echo "    $TS_URL"
+  echo "Then in Safari: Share → Add to Home Screen."
+elif [ -n "$TS_PROBLEM" ]; then
+  echo "!! Your phone can't reach the app yet:"
+  echo "   $TS_PROBLEM"
+else
+  echo "Published on Tailscale. To see the app's address, run:  \"$TS\" serve status"
+fi
+
+if [ "$BIND_HOST" != "127.0.0.1" ] && [ "$BIND_HOST" != "localhost" ]; then
+  echo ""
+  echo "Also open on this WiFi (BIND_HOST=$BIND_HOST in .env):"
+  echo "    http://$(hostname -s 2>/dev/null || hostname).local:$PORT"
+fi
+echo "(On this Mac itself: http://localhost:$PORT)"
