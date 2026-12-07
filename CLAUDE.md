@@ -14,6 +14,20 @@ protocol — no cloud, no subscription.
   **Tailscale** exposes the bridge so the phone can reach it from any network. One-command
   install + auto-start on the iMac: `bridge/setup-imac.sh`.
 
+## Deploying to the iMac = merging to main (auto-update)
+- The installer also sets up an **hourly auto-updater** (`bridge/auto-update.sh`, launchd
+  `com.insaunity.updater`). It checks GitHub `main`; if there's a newer commit it re-runs the
+  installer for that exact commit. **So anything merged into `main` goes live on the iMac
+  within ~1 hour** — only merge tested work. Never updates while the sauna is on.
+- Installs are safe: the new version is built in a side folder while the old one runs, then
+  swapped in; if the bridge doesn't answer, the previous version is put back automatically and
+  that commit is skipped (`~/.local/insaunity/failed-sha`) until something newer is merged.
+- On the iMac: log `~/Library/Logs/insaunity-update.log`; installed version
+  `~/.local/insaunity/installed-sha`; previous version kept at
+  `~/Projects/custom-sauna-app.previous`. Turn off:
+  `launchctl unload ~/Library/LaunchAgents/com.insaunity.updater.plist`.
+- Installs from before 2026-12-06 don't have the updater — re-run the installer once on the iMac.
+
 ## Network access & security
 - The bridge has **no auth by default** and controls a heater, so access control is
   network-level: it binds to **`127.0.0.1` only** (`BIND_HOST`, default localhost), so the
